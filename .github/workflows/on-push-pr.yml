@@ -131,3 +131,44 @@ jobs:
         run: echo "NANOMDM_MYSQL_STORAGE_TEST_DSN=testuser:testpw@tcp(localhost:$PORT)/testdb" >> $GITHUB_ENV
 
       - run: go test -v ./storage/mysql
+  pgsql-test:
+    runs-on: 'ubuntu-latest'
+    needs: format-build-test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpw
+        ports:
+          - 5800:5432
+        options: --health-cmd="pg_isready -U testuser -d testdb" --health-interval=5s --health-timeout=2s --health-retries=3
+    defaults:
+      run:
+        shell: bash
+    env:
+      PGPASSWORD: testpw
+      PORT: 5800
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: '1.23.x'
+
+      - name: verify pgsql
+        run: |
+          while ! pg_isready --host=localhost --port=$PORT --username=testuser --dbname=testdb; do
+            sleep 1
+          done
+
+      - name: pgsql schema
+        run: |
+          psql --version
+          psql -v ON_ERROR_STOP=1 --username=testuser --host=localhost --port=$PORT testdb < ./storage/pgsql/schema.sql
+
+      - name: set test dsn
+        run: echo "NANOMDM_PGSQL_STORAGE_TEST_DSN=postgres://testuser:testpw@localhost:$PORT/testdb?sslmode=disable" >> $GITHUB_ENV
+
+      - run: go test -v ./storage/pgsql
