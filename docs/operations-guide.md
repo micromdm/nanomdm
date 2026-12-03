@@ -227,6 +227,17 @@ By default NanoMDM disallows requests which did not have a certificate associati
 > [!WARNING]
 > This switch turns on the ability for enrollments with no existing certificate association to create one, bypassing the authorization check and potentially spoofing migrated devices. Note if an enrollment already has an association this will not overwrite it; only if no existing association exists.
 
+### -cert-cn-id
+
+* require the enrollment ID as a word of the identity certificate CN on every request [NANOMDM_CERT_CN_ID]
+
+By default NanoMDM associates any identity certificate that passes verification with whatever enrollment ID (e.g. `UDID`) the client sends in its Authenticate message. If the same CA issues certificates to all devices (e.g. a SCEP server with a shared challenge) then a client holding one valid identity certificate can enroll as any other device whose enrollment ID it knows and receive its commands.
+
+This switch requires the enrollment ID to be one of the space-separated words of the identity certificate's subject common name (CN) on every request: Authenticate, TokenUpdate, CheckOut, command reports, Declarative Management, GetToken and so on, including requests whose certificate is already associated. For example a CN of `Device Identity 0000FE00-5FA0D4B2C3D4E5F6` matches the device enrollment with that `UDID`. Associations made before this switch was turned on are re-checked too: an enrolled device whose certificate does not match its enrollment ID is refused until it enrolls again with a matching certificate. With `-auth-proxy-url` the same check also runs on requests forwarded by the authentication proxy.
+
+> [!NOTE]
+> This is only useful if your CA binds the enrollment ID into the certificate. For example a per-device enrollment profile whose SCEP challenge is single-use and checked against the CSR subject, so that a client cannot request a certificate naming another device. It does not suit enrollments whose ID is not known when the certificate is issued, such as User Enrollments.
+
 ### -version
 
 * print version and exit
