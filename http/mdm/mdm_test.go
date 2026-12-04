@@ -75,3 +75,37 @@ func TestCertWithEnrollmentIDMiddleware(t *testing.T) {
 		t.Error("body not equal")
 	}
 }
+
+func TestCertMatchesEnrollmentIDMiddleware(t *testing.T) {
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	match := func(cert *x509.Certificate, id string) error {
+		if cert.Subject.CommonName != "Identity "+id {
+			return errors.New("no match")
+		}
+		return nil
+	}
+	handler = CertWithEnrollmentIDMiddleware(CertMatchesEnrollmentIDMiddleware(handler, match, log.NopLogger), testHashCert, &testCertAuthRetriever{}, true, log.NopLogger)
+
+	for _, tc := range []struct {
+		cn   string
+		want int
+	}{
+		{"Identity " + testID, http.StatusOK},
+		{"Identity SOMEONE-ELSE", http.StatusBadRequest},
+	} {
+		cert := &x509.Certificate{}
+		cert.Subject.CommonName = tc.cn
+		req, err := http.NewRequest("GET", "/test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req = req.WithContext(context.WithValue(req.Context(), contextKeyCert{}, cert))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if have := rr.Code; have != tc.want {
+			t.Errorf("%s: have: %d, want: %d", tc.cn, have, tc.want)
+		}
+	}
+}
