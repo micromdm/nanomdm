@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/micromdm/nanomdm/mdm"
 	"github.com/micromdm/nanomdm/service"
@@ -20,7 +21,28 @@ var (
 	ErrNoCertReuse = errors.New("cert re-use not permitted")
 	ErrNoCertAssoc = errors.New("enrollment not associated with cert")
 	ErrMissingCert = errors.New("missing MDM certificate")
+	ErrCertNoMatch = errors.New("cert does not match enrollment")
 )
+
+// CertMatcher checks that cert was issued to the enrollment id.
+// It is called for every request, new and existing enrollments alike.
+type CertMatcher func(cert *x509.Certificate, id *mdm.EnrollID) error
+
+// CommonNameHasID is a CertMatcher that requires the enrollment ID to be
+// one of the space-separated words of the certificate subject common name.
+// Words are split on the ASCII space only, so other Unicode white space
+// (e.g. a no-break space) cannot split one word into two IDs.
+func CommonNameHasID(cert *x509.Certificate, id *mdm.EnrollID) error {
+	if cert == nil || id == nil {
+		return ErrCertNoMatch
+	}
+	for _, word := range strings.Split(cert.Subject.CommonName, " ") {
+		if word == id.ID {
+			return nil
+		}
+	}
+	return ErrCertNoMatch
+}
 
 // normalize pulls out only the "device" ID (i.e. the "parent" of the)
 // MDM relationship regardless of enrollment type.
@@ -64,6 +86,11 @@ type CertAuth struct {
 	//
 	// WARNING: This allows MDM clients to spoof other MDM clients.
 	warnOnly bool
+
+	// matcher, if set, must accept the cert on every request:
+	// new enrollments and existing ones, whether or not the cert
+	// hash is already associated.
+	matcher CertMatcher
 }
 
 type Option func(*CertAuth)
@@ -81,6 +108,19 @@ func WithLogger(logger log.Logger) Option {
 func WithAllowRetroactive() Option {
 	return func(certAuth *CertAuth) {
 		certAuth.allowRetroactive = true
+	}
+}
+
+// WithCertMatcher requires matcher to accept the certificate on every
+// request, including certificates already associated with the
+// enrollment. Otherwise any certificate that passed verification
+// can be associated with any enrollment ID
+// the client sends. This is only useful when the CA binds the
+// enrollment ID into the certificate (e.g. a per-device SCEP challenge
+// that is checked against the CSR subject).
+func WithCertMatcher(matcher CertMatcher) Option {
+	return func(certAuth *CertAuth) {
+		certAuth.matcher = matcher
 	}
 }
 
@@ -110,11 +150,38 @@ func HashCert(cert *x509.Certificate) string {
 	return hex.EncodeToString(b)
 }
 
+// matchCert checks r's certificate with the configured matcher, if any.
+func (s *CertAuth) matchCert(r *mdm.Request, enrollment string) error {
+	if s.matcher == nil {
+		return nil
+	}
+	err := s.matcher(r.Certificate, r.EnrollID)
+	if err == nil {
+		return nil
+	}
+	ctxlog.Logger(r.Context(), s.logger).Info(
+		"msg", "cert does not match enrollment",
+		"enrollment", enrollment,
+		"id", r.ID,
+		"err", err,
+	)
+	if s.warnOnly {
+		return nil
+	}
+	if !errors.Is(err, ErrCertNoMatch) {
+		err = fmt.Errorf("%w: %v", ErrCertNoMatch, err)
+	}
+	return err
+}
+
 func (s *CertAuth) associateNewEnrollment(r *mdm.Request) error {
 	if r.Certificate == nil {
 		return ErrMissingCert
 	}
 	if err := r.EnrollID.Validate(); err != nil {
+		return err
+	}
+	if err := s.matchCert(r, "new"); err != nil {
 		return err
 	}
 	logger := ctxlog.Logger(r.Context(), s.logger)
@@ -160,6 +227,11 @@ func (s *CertAuth) validateAssociateExistingEnrollment(r *mdm.Request) error {
 		return ErrMissingCert
 	}
 	if err := r.EnrollID.Validate(); err != nil {
+		return err
+	}
+	// Checked on every message, before any early return, so a certificate
+	// that is already associated is still refused when it does not match.
+	if err := s.matchCert(r, "existing"); err != nil {
 		return err
 	}
 	logger := ctxlog.Logger(r.Context(), s.logger)
