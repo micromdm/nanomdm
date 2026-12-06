@@ -30,11 +30,13 @@ type CertMatcher func(cert *x509.Certificate, id *mdm.EnrollID) error
 
 // CommonNameHasID is a CertMatcher that requires the enrollment ID to be
 // one of the space-separated words of the certificate subject common name.
+// Words are split on the ASCII space only, so other Unicode white space
+// (e.g. a no-break space) cannot split one word into two IDs.
 func CommonNameHasID(cert *x509.Certificate, id *mdm.EnrollID) error {
 	if cert == nil || id == nil {
 		return ErrCertNoMatch
 	}
-	for _, word := range strings.Fields(cert.Subject.CommonName) {
+	for _, word := range strings.Split(cert.Subject.CommonName, " ") {
 		if word == id.ID {
 			return nil
 		}
