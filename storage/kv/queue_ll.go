@@ -130,13 +130,18 @@ func (q *queue) unlink(ctx context.Context, id string) error {
 		// presumed to be the first in the queue.
 		if next == "" {
 			// prev and next are empty.
-			// presumed to be the only item in the queue
-			// so delete the first and last pointers
-			if err = kv.DeleteSlice(ctx, q.b, []string{
-				q.queueKeyName(keyQueueLast),
-				q.queueKeyName(keyQueueFirst),
-			}); err != nil {
-				return fmt.Errorf("first first and last: %w", err)
+			// only clear first and last if this item is actually the sole head of the queue.
+			first, err := q.getFirst(ctx)
+			if err != nil {
+				return err
+			}
+			if first == id {
+				if err = kv.DeleteSlice(ctx, q.b, []string{
+					q.queueKeyName(keyQueueLast),
+					q.queueKeyName(keyQueueFirst),
+				}); err != nil {
+					return fmt.Errorf("delete first and last: %w", err)
+				}
 			}
 		} else {
 			// a next item exists, but not a prev
@@ -157,6 +162,10 @@ func (q *queue) unlink(ctx context.Context, id string) error {
 			// presumed to be the last in the queue
 			// this means we set the last to be our previous
 			if err = q.setLast(ctx, prev); err != nil {
+				return err
+			}
+			// remove the link to the next item on the prev item (as it is now the last)
+			if err = q.b.Delete(ctx, q.itemKeyName(prev, keyQueueNext)); err != nil {
 				return err
 			}
 		} else {
