@@ -271,3 +271,31 @@ func CertWithEnrollmentIDMiddleware(next http.Handler, hasher HashFn, store stor
 		next.ServeHTTP(w, r.WithContext(ctx))
 	}
 }
+
+// CertMatchesEnrollmentIDMiddleware refuses a request whose certificate
+// does not match the enrollment ID on the context. Use it inside
+// CertWithEnrollmentIDMiddleware, which sets that ID from the
+// certificate's association.
+func CertMatchesEnrollmentIDMiddleware(next http.Handler, match func(cert *x509.Certificate, id string) error, logger log.Logger) http.HandlerFunc {
+	if match == nil {
+		panic("match must not be nil")
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		cert := GetCert(r.Context())
+		id := GetEnrollmentID(r.Context())
+		if cert == nil || id == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err := match(cert, id); err != nil {
+			ctxlog.Logger(r.Context(), logger).Info(
+				"msg", "cert does not match enrollment",
+				"id", id,
+				"err", err,
+			)
+			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}
+}

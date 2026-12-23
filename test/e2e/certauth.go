@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/micromdm/nanomdm/service"
 	"github.com/micromdm/nanomdm/service/certauth"
 	"github.com/micromdm/nanomdm/storage"
+	"github.com/micromdm/nanomdm/test"
 	"github.com/micromdm/nanomdm/test/enrollment"
 	"github.com/micromdm/plist"
 )
@@ -76,6 +78,56 @@ func certAuthRetro(t *testing.T, ctx context.Context, store storage.CertAuthStor
 	// try the spoofed request post-association
 	err = svc.TokenUpdate(d.NewMDMRequest(ctx), tok)
 	expectErr(t, err, certauth.ErrNoCertReuse)
+}
+
+// certAuthMatcher checks that, with a cert matcher, a certificate issued
+// to one device cannot be associated with another device's enrollment.
+func certAuthMatcher(t *testing.T, ctx context.Context, store storage.CertAuthStore) {
+	svc := certauth.New(&service.NopService{}, store, certauth.WithCertMatcher(certauth.CommonNameHasID))
+
+	victim, _, _, err := setupEnrollment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	udid := victim.ID()
+	newReq := func(cert *x509.Certificate) *mdm.Request {
+		r := mdm.NewRequestWithContext(ctx, cert)
+		r.EnrollID = &mdm.EnrollID{Type: mdm.Device, ID: udid}
+		return r
+	}
+	newCert := func(cn string) *x509.Certificate {
+		_, cert, err := test.SimpleSelfSignedRSAKeypair(cn, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	auth := &mdm.Authenticate{Enrollment: mdm.Enrollment{UDID: udid}}
+	tok := &mdm.TokenUpdate{Enrollment: mdm.Enrollment{UDID: udid}}
+
+	victimCert := newCert("Device Identity " + udid)
+	err = svc.Authenticate(newReq(victimCert), auth)
+	expectErr(t, err, nil)
+
+	// a certificate issued to another device is refused
+	otherCert := newCert("Device Identity " + udid + "-OTHER")
+	err = svc.Authenticate(newReq(otherCert), auth)
+	expectErr(t, err, certauth.ErrCertNoMatch)
+
+	// and on every later message, not only Authenticate
+	err = svc.TokenUpdate(newReq(otherCert), tok)
+	expectErr(t, err, certauth.ErrCertNoMatch)
+
+	// the victim is unaffected
+	err = svc.TokenUpdate(newReq(victimCert), tok)
+	expectErr(t, err, nil)
+
+	// an association made while the matcher was off is refused once it is on
+	lateCert := newCert("Device Identity " + udid + "-LATE")
+	err = certauth.New(&service.NopService{}, store).Authenticate(newReq(lateCert), auth)
+	expectErr(t, err, nil)
+	err = svc.TokenUpdate(newReq(lateCert), tok)
+	expectErr(t, err, certauth.ErrCertNoMatch)
 }
 
 func expectErr(t *testing.T, have, want error) {

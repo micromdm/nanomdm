@@ -18,6 +18,7 @@ import (
 	httpapi "github.com/micromdm/nanomdm/http/api"
 	"github.com/micromdm/nanomdm/http/authproxy"
 	httpmdm "github.com/micromdm/nanomdm/http/mdm"
+	"github.com/micromdm/nanomdm/mdm"
 	"github.com/micromdm/nanomdm/push/nanopush"
 	pushsvc "github.com/micromdm/nanomdm/push/service"
 	"github.com/micromdm/nanomdm/service"
@@ -72,6 +73,7 @@ func main() {
 		flCheckin    = flag.Bool("checkin", false, "enable separate HTTP endpoint for MDM check-ins")
 		flMigration  = flag.Bool("migration", false, "enable HTTP endpoint for enrollment migrations")
 		flRetro      = flag.Bool("retro", false, "Allow retroactive certificate-authorization association")
+		flCertCNID   = flag.Bool("cert-cn-id", false, "require the enrollment's device ID as a word of the identity certificate CN on every request")
 		flDMURLPfx   = flag.String("dm", "", "URL to send Declarative Management requests to")
 		flDMSendKey  = flag.String("dm-send-hmac-key", "", "attaches an HMAC HTTP header to each DM request using this key")
 		flDMRecvKey  = flag.String("dm-recv-hmac-key", "", "verifies an HMAC HTTP header from each DM request using this key")
@@ -189,6 +191,9 @@ func main() {
 		if *flRetro {
 			certAuthOpts = append(certAuthOpts, certauth.WithAllowRetroactive())
 		}
+		if *flCertCNID {
+			certAuthOpts = append(certAuthOpts, certauth.WithCertMatcher(certauth.CommonNameHasID))
+		}
 		mdmService = certauth.New(mdmService, mdmStorage, certAuthOpts...)
 		if *flDump {
 			mdmService = dump.New(mdmService, os.Stdout)
@@ -220,6 +225,9 @@ func main() {
 
 			// wrap with enrollment ID lookup middleware
 			apMux.Use(func(h http.Handler) http.Handler {
+				if *flCertCNID {
+					h = httpmdm.CertMatchesEnrollmentIDMiddleware(h, certCNMatchesID, logger.With("handler", "cert-cn-id"))
+				}
 				return httpmdm.CertWithEnrollmentIDMiddleware(
 					h,
 					certauth.HashCert,
@@ -293,4 +301,11 @@ func newTraceID(_ *http.Request) string {
 	b := make([]byte, 8)
 	rand.Read(b)
 	return fmt.Sprintf("%x", b)
+}
+
+// certCNMatchesID adapts certauth.CommonNameHasID to an enrollment ID
+// string. A user-channel ID ("<device ID>:<user ID>") matches on its device ID.
+func certCNMatchesID(cert *x509.Certificate, id string) error {
+	deviceID, _, _ := strings.Cut(id, ":")
+	return certauth.CommonNameHasID(cert, &mdm.EnrollID{ID: deviceID})
 }
